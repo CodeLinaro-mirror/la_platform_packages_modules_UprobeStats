@@ -57,8 +57,5 @@ cc_test {
         "libutils",
     ],
     require_root: true,
-    test_suites: [
-        "general-tests",
-        "mts-uprobestats",
-    ],
+    test_suites: ["general-tests"],
 }
