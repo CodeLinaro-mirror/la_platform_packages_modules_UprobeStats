@@ -20,7 +20,8 @@ namespace android {
 namespace uprobestats {
 namespace process {
 
-int getPid(const std::string &processName);
+bool getPidUid(const ::uprobestats::protos::UprobestatsConfig::Task &task,
+               int *pid, int *uid);
 
 } // namespace process
 } // namespace uprobestats
