@@ -5,6 +5,7 @@ rust_library {
     srcs: ["lib.rs"],
     rustlibs: [
         "libactivity_manager_rs",
+        "libbinder_rs",
         "libdynamic_instrumentation_manager",
         "liblog_rust",
         "liblogger",
@@ -18,6 +19,7 @@ rust_library {
         "libstatssocket_rs",
         "libuprobestats_mainline_flags_rust",
         "libzerocopy",
+        "uprobestats-service-aidl-rust",
     ],
     shared_libs: ["libuprobestats_bpf_cc"],
 }
@@ -54,6 +56,7 @@ rust_test {
     rustlibs: [
         "libuprobestats_rs",
         "libactivity_manager_rs",
+        "libbinder_rs",
         "libdynamic_instrumentation_manager",
         "liblog_rust",
         "liblogger",
@@ -67,5 +70,6 @@ rust_test {
         "librustutils",
         "libserde_json",
         "libzerocopy",
+        "uprobestats-service-aidl-rust",
     ],
 }
