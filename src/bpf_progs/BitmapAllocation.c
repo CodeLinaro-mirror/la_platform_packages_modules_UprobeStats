@@ -14,24 +14,12 @@
  * limitations under the License.
  */
 
+#include <bpf_helpers.h>
 #include <linux/bpf.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <bpf_helpers.h>
-
-// TODO: import this struct from generic header, access registers via generic
-// function
-struct pt_regs {
-  unsigned long regs[31];
-  unsigned long sp;
-  unsigned long pc;
-  unsigned long pr;
-  unsigned long sr;
-  unsigned long gbr;
-  unsigned long mach;
-  unsigned long macl;
-  long tra;
-};
+#include <uprobestats_bpf_fns.h>
+#include <uprobestats_bpf_structs.h>
 
 DEFINE_BPF_RINGBUF_EXT(output_buf, __u64, 4096, AID_UPROBESTATS, AID_UPROBESTATS, 0600, "", "",
                        PRIVATE, BPFLOADER_MIN_VER, BPFLOADER_MAX_VER, LOAD_ON_ENG, LOAD_ON_USER,
@@ -46,15 +34,6 @@ DEFINE_BPF_PROG("uprobe/bitmap_constructor_heap", AID_UPROBESTATS, AID_UPROBESTA
     return 0;
 }
 
-struct BitmapAllocation {
-  __u32 type;
-  __u32 width;
-  __u32 height;
-  __u32 pixel_storage_type;
-  __u32 bitmap_size;
-  void* native_ptr;
-};
-
 struct BitmapKey {
   __u64 tgid;
   void* native_ptr;
@@ -64,12 +43,6 @@ DEFINE_BPF_MAP_EXT(active_bitmaps, HASH, struct BitmapKey, bool, 5000,
                    AID_UPROBESTATS, AID_UPROBESTATS, 0060, "", "", PRIVATE,
                    BPFLOADER_MIN_VER, BPFLOADER_MAX_VER, LOAD_ON_ENG,
                    LOAD_ON_USER, LOAD_ON_USERDEBUG);
-
-int load(void *dest, int offset, int length, void *user_space_address) {
-  long canonical_address = (long)user_space_address & 0x00FFFFFFFFFFFFFF;
-  return bpf_probe_read_user(dest, length,
-                             (void *)(canonical_address + offset));
-}
 
 DEFINE_BPF_RINGBUF_EXT(output, struct BitmapAllocation, 16 * 1024,
                        AID_UPROBESTATS, AID_UPROBESTATS, 0600, "", "", PRIVATE,
@@ -152,6 +125,29 @@ DEFINE_BPF_PROG("uprobe/apply_free_function", AID_UPROBESTATS,
     return 1;
   output->type = 1;
   output->native_ptr = (void*)native_ptr;
+  bpf_output_submit(output);
+  return 0;
+}
+
+const int kComponentNameClassOffset = 8;
+
+DEFINE_BPF_PROG("uprobe/activity_perform_start", AID_UPROBESTATS,
+                AID_UPROBESTATS, BPF_KPROBE6)
+(struct pt_regs *ctx) {
+  struct BitmapAllocation *output = bpf_output_reserve();
+  if (output == NULL)
+    return 1;
+  output->type = 2;
+
+  uint8_t *component_name_ptr = 0;
+  bpf_probe_read_user(&component_name_ptr, 4, (void *)(ctx->regs[1] + 76));
+
+  void *intent_component_name_class_ptr = NULL;
+  bpf_probe_read_user(&intent_component_name_class_ptr, 4,
+                      component_name_ptr + kComponentNameClassOffset);
+  recordString(intent_component_name_class_ptr, MAX_STRING_LENGTH,
+               output->activity_name);
+
   bpf_output_submit(output);
   return 0;
 }
