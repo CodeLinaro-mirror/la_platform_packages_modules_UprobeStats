@@ -50,11 +50,10 @@ flag {
 }
 
 flag {
-    name: "enable_binder_transaction_poc"
-    namespace: "responsible_apis"
-    description: "Whether to enable the binder transaction instrumentation proof-of-concept"
+    name: "use_process_observer_api"
+    namespace: "system_performance"
+    description: "Whether to use the ProcessObserver API to monitor process start events."
     bug: "408255571"
-    is_fixed_read_only: true
 }
 
 flag {
