@@ -1,18 +1,28 @@
 //! UProbestats executable.
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{ensure, Result};
 use atrace::{atrace_begin, atrace_end, AtraceTag};
 use binder::ProcessState;
-use log::{debug, error, LevelFilter};
-use rustutils::system_properties;
+use log::{debug, error, trace, LevelFilter};
+use rustutils::android::system_properties;
 use std::{
     cmp::{max, min},
     process::exit,
     str::FromStr,
-    thread,
-    time::Duration,
+    sync::{Arc, Mutex},
 };
-use uprobestats_bpf::bpf_perf_event_open;
-use uprobestats_rs::{bpf_map, config_resolver, guardrail, is_user_build};
+use uprobestats_rs::is_user_build;
+#[cfg(not(feature = "binder-service"))]
+use {
+    anyhow::anyhow,
+    std::{fs::File, io::Read},
+    uprobestats_rs::task,
+};
+#[cfg(feature = "binder-service")]
+use {
+    binder::{register_lazy_service, BinderFeatures},
+    uprobestats_rs::uprobestats_service::{UprobeStatsService, UPROBESTATS_SERVICE_NAME},
+    uprobestats_service_aidl::aidl::com::android::uprobestats::IUprobeStatsService::BnUprobeStatsService,
+};
 
 fn main() {
     atrace_begin(AtraceTag::App, "uprobestats_rs::main");
@@ -46,62 +56,54 @@ fn main_impl() -> Result<()> {
         "executable_method_file_offsets disabled",
     );
 
-    let config = config_resolver::read_config("/data/misc/uprobestats-configs/config")?;
-    ensure!(
-        guardrail::is_allowed(&config, is_user_build(), true)?,
-        "uprobestats probing config disallowed on this device"
-    );
-
     ProcessState::start_thread_pool();
+    trace!("initial flag check done and tread pool started");
 
-    let task = config_resolver::resolve_single_task(config)?;
-
-    // binder_interface_bpf_map will clear the contents of the map when it goes out of scope.
-    let (probes, _binder_interface_bpf_map) = config_resolver::resolve_probes(&task)?;
-    for probe in &probes {
-        debug!(
-            "attaching bpf {} to {} at {}",
-            probe.bpf_program_path, &probe.filename, &probe.offset
-        );
-        bpf_perf_event_open(
-            probe.filename.clone(),
-            probe.offset,
-            task.pid,
-            probe.bpf_program_path.clone(),
-        )?;
-        debug!(
-            "successfully attached bpf {} to {} at {}",
-            probe.bpf_program_path, &probe.filename, &probe.offset
-        );
-    }
-
-    let duration = Duration::from_secs(task.duration_seconds.try_into()?);
-    let errors = thread::scope(|s| {
-        let mut handles = vec![];
-        for map_path in &task.bpf_map_paths {
-            let task_ref = &task;
-            handles.push(s.spawn(move || {
-                debug!("Spawned thread for map_path: {map_path}");
-                bpf_map::poll_registry(map_path, task_ref, duration)
-                    .map_err(|e| anyhow!("poll_registry error: {}", e))
-            }));
-        }
-
-        handles
-            .into_iter()
-            .map(|handle| handle.join().map_err(|p| anyhow!("Thread panic: {p:?}")).and_then(|r| r))
-            .filter_map(|r| r.err())
-            .collect::<Vec<_>>()
-    });
-
-    if !errors.is_empty() {
-        let msg = errors.into_iter().map(|e| e.to_string()).collect::<Vec<String>>().join(",");
-        bail!("At least one thread returned error: {}", msg);
-    }
+    handle_tasks()?;
 
     debug!("done");
 
     Ok(())
+}
+
+#[cfg(not(feature = "binder-service"))]
+fn handle_tasks() -> Result<()> {
+    let config_bytes = file_path_to_bytes("/data/misc/uprobestats-configs/config")?;
+    let (task, probes) = task::resolve_config(&config_bytes)?;
+
+    let state = Arc::new(Mutex::new(None));
+    let mut state = state.lock().unwrap();
+
+    task::update_polled_bpf_maps(&mut state, &task)?;
+    task::execute(&task, &probes);
+    task::cleanup_polled_bpf_maps(&mut state, &task);
+
+    Ok(())
+}
+
+#[cfg(feature = "binder-service")]
+fn handle_tasks() -> Result<()> {
+    let state = Arc::new(Mutex::new(None));
+    let service = BnUprobeStatsService::new_binder(
+        UprobeStatsService::new(state.clone()),
+        BinderFeatures::default(),
+    );
+
+    register_lazy_service(UPROBESTATS_SERVICE_NAME, service.as_binder())?;
+
+    debug!("registered service - joining thread pool");
+    ProcessState::join_thread_pool();
+    trace!("join_thread_pool done");
+
+    Ok(())
+}
+
+#[cfg(not(feature = "binder-service"))]
+fn file_path_to_bytes(path: &str) -> Result<Vec<u8>> {
+    let mut file = File::open(path).map_err(|e| anyhow!("Failed to open file: {e}"))?;
+    let mut buffer = Vec::new();
+    file.read_to_end(&mut buffer).map_err(|e| anyhow!("Failed to read file: {e}"))?;
+    Ok(buffer)
 }
 
 fn level_filter_from_property_or_info(property: &str) -> LevelFilter {

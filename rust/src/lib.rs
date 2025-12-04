@@ -4,9 +4,13 @@ pub mod bpf_map;
 pub mod config_resolver;
 pub mod guardrail;
 mod process;
-mod uprobestats_service;
+pub mod task;
+#[cfg(feature = "bridge-service")]
+mod uprobestats_bridge_service;
+#[cfg(feature = "binder-service")]
+pub mod uprobestats_service;
 
-use rustutils::system_properties;
+use rustutils::android::system_properties;
 use std::time::{Duration, Instant};
 
 const BPF_DIR: &str = "/sys/fs/bpf/uprobestats/";

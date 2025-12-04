@@ -14,22 +14,19 @@
  * limitations under the License.
  */
 
-package test;
+package com.android.uprobestats;
 
 import static android.uprobestats.flags.Flags.FLAG_ENABLE_UPROBESTATS;
 import static android.uprobestats.flags.Flags.FLAG_EXECUTABLE_METHOD_FILE_OFFSETS;
 import static android.uprobestats.mainline.flags.Flags.FLAG_UPROBESTATS_MONITOR_DISRUPTIVE_APP_ACTIVITIES;
 
+import static com.android.uprobestats.UprobeStatsTestSetup.configureStatsDAndStartUprobeStats;
+
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assume.assumeTrue;
 
-import static test.SmokeTestSetup.configureStatsDAndStartUprobeStats;
-import static test.SmokeTestSetup.initializeStatsD;
-import static test.SmokeTestSetup.initializeUprobeStats;
-
 import android.cts.statsdatom.lib.AtomTestUtils;
-import android.cts.statsdatom.lib.DeviceUtils;
 import android.cts.statsdatom.lib.ReportUtils;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
@@ -37,43 +34,27 @@ import android.platform.test.flag.junit.host.HostFlagsValueProvider;
 
 import com.android.compatibility.common.util.CpuFeatures;
 import com.android.os.StatsLog;
-import com.android.os.uprobestats.BindServiceLockedWithBalFlagsReported;
-import com.android.os.uprobestats.SetComponentEnabledSettingReported;
-import com.android.os.uprobestats.DisabledLauncherActivityUidsReported;
-import com.android.os.uprobestats.BindServiceLockedWithBalFlagsUidsReported;
-import com.android.os.uprobestats.UprobestatsExtensionAtoms;
-import com.android.tradefed.device.DeviceNotAvailableException;
 import com.android.tradefed.testtype.DeviceJUnit4ClassRunner;
 import com.android.tradefed.testtype.junit4.BaseHostJUnit4Test;
 import com.android.tradefed.util.RunUtil;
 
-import com.google.protobuf.ExtensionRegistry;
+import java.util.List;
 
-import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
-
 @RunWith(DeviceJUnit4ClassRunner.class)
-public class SmokeTestUprobeStatsService extends BaseHostJUnit4Test {
+public class UprobeStatsTestBridgeService extends BaseHostJUnit4Test {
     private static final String TEST_MALWARE_SIGNAL_CONFIG = "disruptive_app.textproto";
-    private ExtensionRegistry mRegistry;
 
-    @Rule
+    @Rule(order = 0)
     public final CheckFlagsRule mCheckFlagsRule =
             HostFlagsValueProvider.createCheckFlagsRule(this::getDevice);
 
-    @Before
-    public void setUp() throws Exception {
-        mRegistry = initializeStatsD(getDevice());
-        initializeUprobeStats(getDevice());
-    }
+    @Rule(order = 1)
+    public final UprobeStatsTestRule mUprobeStatsTestRule =
+            new UprobeStatsTestRule(this::getDevice);
 
     @Test
     @RequiresFlagsEnabled({
@@ -119,7 +100,7 @@ public class SmokeTestUprobeStatsService extends BaseHostJUnit4Test {
 
         // See if the atom made it
         List<StatsLog.EventMetricData> data =
-                ReportUtils.getEventMetricDataList(getDevice(), mRegistry);
+                ReportUtils.getEventMetricDataList(getDevice(), mUprobeStatsTestRule.getRegistry());
         assertThat(data.size()).isEqualTo(5);
 
         SetComponentEnabledSettingReported reported =
@@ -152,8 +133,7 @@ public class SmokeTestUprobeStatsService extends BaseHostJUnit4Test {
                         .getAtom()
                         .getExtension(
                                 UprobestatsExtensionAtoms.disabledLauncherActivityUidsReported);
-        assertThat(disabledLauncherActivityUidsReported.getCallingUid())
-                .isEqualTo(2000); // shell
+        assertThat(disabledLauncherActivityUidsReported.getCallingUid()).isEqualTo(2000); // shell
         assertThat(disabledLauncherActivityUidsReported.getDisabledActivityUid()).isGreaterThan(0);
 
         BindServiceLockedWithBalFlagsReported balReported =
