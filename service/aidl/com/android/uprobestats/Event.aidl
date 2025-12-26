@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2024 The Android Open Source Project
+ * Copyright (C) 2025 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,17 +13,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
-#pragma once
-
-namespace android {
-namespace uprobestats {
-namespace flag_selector {
-
-bool enable_uprobestats();
-bool uprobestats_support_update_device_idle_temp_allowlist();
-bool executable_method_file_offsets();
-
-} // namespace flag_selector
-} // namespace uprobestats
-} // namespace android
+package com.android.uprobestats;
+import com.android.uprobestats.Entry;
+/**
+ * Structure to represent metadata of a  Protection Log event.
+ * @hide
+ */
+@JavaDerive(toString=true)
+parcelable Event {
+  int uid;
+  long timestampMs;
+  int payloadId;
+  List<Entry> payload;
+}

@@ -16,6 +16,8 @@
 
  package com.android.uprobestats;
 
+import com.android.uprobestats.Event;
+
 /**
  * Binder interface to communicate with the UprobeStatsBridgeService.
  *
@@ -30,7 +32,7 @@ interface IUprobeStatsBridgeService {
    * @param matchDisabled Whether to match disabled components.
    * @return True if the given package name and class name represent a launcher activity.
    */
-  @RequiresNoPermission
+  @PermissionManuallyEnforced
   boolean isLauncherActivity(in String packageName, in String className, boolean matchDisabled);
   /**
    * Returns the uid for the given package name. If the package name is not found
@@ -39,6 +41,18 @@ interface IUprobeStatsBridgeService {
    * @param packageName The package name of the package.
    * @return The uid for the given package name.
    */
-  @RequiresNoPermission
+  @PermissionManuallyEnforced
   int getUidForPackage(in String packageName);
+  /** Share a protection log event */
+  @PermissionManuallyEnforced // @EnforcePermission("DYNAMIC_INSTRUMENTATION")
+  void enqueueEvent(in Event data, in boolean flush);
+  /** Enable test mode - only used for testing */
+  @PermissionManuallyEnforced // @EnforcePermission("DYNAMIC_INSTRUMENTATION")
+  boolean enableTestMode(in String packageName, in String className);
+  /** Disable test mode - only used for testing */
+  @PermissionManuallyEnforced // @EnforcePermission("DYNAMIC_INSTRUMENTATION")
+  boolean disableTestMode();
+  /** Wait until queue is flushed - only used for testing */
+  @PermissionManuallyEnforced // @EnforcePermission("DYNAMIC_INSTRUMENTATION")
+  boolean waitQueueFlushed();
 }
