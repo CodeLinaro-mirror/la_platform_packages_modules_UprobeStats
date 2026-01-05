@@ -1,33 +1,30 @@
-use super::{bytes_as_str, Handler};
-use crate::config_resolver::ResolvedTask;
+use crate::{
+    atom::{AtomWriter, Field, UnstructuredAtom, Value},
+    bpf_handler::Handler,
+    config_resolver::ResolvedTask,
+    string::bytes_as_str,
+};
 use anyhow::{anyhow, Result};
 use log::{debug, trace};
 use protobuf::MessageField;
-use statssocket::AStatsEvent;
-use std::sync::{LazyLock, Mutex};
-use uprobestats_bpf_bindgen::{StartActivityAsUser, UpdateDeviceIdleTempAllowlistRecord};
+use uprobestats_bpf_structs::{StartActivityAsUser, UpdateDeviceIdleTempAllowlistRecord};
 
-// Holds a method identfier returned from the ART API when the requested method is JIT compiled,
-// so we can assert it equals the one written from the BPF.
-pub(crate) static JIT_METHOD_IDENTIFIER: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
-
-// Holds a method identfier returned from the ART API when the requested method is AOT compiled,
-// so we can assert it equals the one written from the BPF.
-pub(crate) static AOT_METHOD_IDENTIFIER: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
-
+/// Test handler for JIT compiled code.
 #[derive(Default)]
-pub(crate) struct JitHandler {}
+pub struct JitHandler<A> {
+    writer: A,
+}
 
 // SAFETY: `StartActivityAsUser` is a struct defined in the given `MAP_PATH`, and is guaranteed to match the
 // layout of the corresponding C struct.
-unsafe impl Handler for JitHandler {
+unsafe impl<A: AtomWriter<UnstructuredAtom>> Handler for JitHandler<A> {
     const MAP_PATH: &'static str = "/sys/fs/bpf/uprobestats/map_ArtTest_output_buf_jit";
     type T = StartActivityAsUser;
     fn on_item(&mut self, task: &ResolvedTask, item: &StartActivityAsUser) -> Result<()> {
         let calling_package = bytes_as_str(&item.calling_package)?;
-        let api_method_identifier = JIT_METHOD_IDENTIFIER.lock().unwrap();
         let method_identifier = item.method_identifier;
-        trace!(
+        let api_method_identifier = task.resolved_probes[0].method_identifier;
+        debug!(
             "StartActivityAsUser: method_identifier={}, api_method_identifier={}, calling_package={}, request_code={}, start_flags={}, user_id={}, validate_incoming_user={}, x0={}",
             method_identifier, api_method_identifier, calling_package, item.request_code, item.start_flags,item.user_id, item.validate_incoming_user, item.x0
         );
@@ -35,9 +32,9 @@ unsafe impl Handler for JitHandler {
         // This BPF is used for a test, but we don't have a way in the java_host_test
         // to assert this. So assert it here.
         // (the only other thing we could do is write true/false to a test statsd atom...meh)
-        #[allow(clippy::unnecessary_cast)] // needed to compile on both 32 and 64 bit targets
+        #[cfg(target_pointer_width = "32")]
         let method_identifier = method_identifier as u64;
-        assert_eq!(*api_method_identifier, method_identifier);
+        assert_eq!(api_method_identifier, method_identifier);
 
         let MessageField(Some(ref statsd_logging_config)) = task.task.statsd_logging_config else {
             return Ok(());
@@ -48,22 +45,30 @@ unsafe impl Handler for JitHandler {
             .atom_id
             .ok_or(anyhow!("atom_id required if statsd_logging_config provided"))?;
 
-        let mut event = AStatsEvent::new(atom_id.try_into()?);
-        event.write_int64(item.validate_incoming_user.into());
-        event.write_int64(item.user_id.into());
-        event.write_int64(string_to_i64_hash(calling_package));
-        event.write();
+        let atom = UnstructuredAtom {
+            atom_id: atom_id.try_into().unwrap(),
+            fields: vec![
+                Field::new(Value::Int64(item.validate_incoming_user.into())),
+                Field::new(Value::Int64(item.user_id.into())),
+                Field::new(Value::Int64(string_to_i64_hash(calling_package))),
+            ],
+        };
+        self.writer.write(atom)?;
+
         debug!("successfully wrote atom id: {atom_id}");
         Ok(())
     }
 }
 
+/// Test handler for AOT compiled code.
 #[derive(Default)]
-pub(crate) struct AotHandler {}
+pub struct AotHandler<A> {
+    writer: A,
+}
 
 // SAFETY: `UpdateDeviceIdleTempAllowlistRecord` is a struct defined in the given `MAP_PATH`, and is guaranteed to match the
 // layout of the corresponding C struct.
-unsafe impl Handler for AotHandler {
+unsafe impl<A: AtomWriter<UnstructuredAtom>> Handler for AotHandler<A> {
     const MAP_PATH: &'static str = "/sys/fs/bpf/uprobestats/map_ArtTest_output_buf_aot";
     type T = UpdateDeviceIdleTempAllowlistRecord;
     fn on_item(
@@ -71,10 +76,9 @@ unsafe impl Handler for AotHandler {
         task: &ResolvedTask,
         item: &UpdateDeviceIdleTempAllowlistRecord,
     ) -> Result<()> {
-        let api_method_identifier = AOT_METHOD_IDENTIFIER.lock().unwrap();
         let method_identifier = item.method_identifier;
-
-        trace!("UpdateDeviceIdleTempAllowlistRecord: method_identifier={}, api_method_identifier={}, changing_uid={}, adding={}, duration_ms={}, type={}, reason_code={}, reason={}, calling_uid={}",
+        let api_method_identifier = task.resolved_probes[0].method_identifier;
+        debug!("UpdateDeviceIdleTempAllowlistRecord: method_identifier={}, api_method_identifier={}, changing_uid={}, adding={}, duration_ms={}, type={}, reason_code={}, reason={}, calling_uid={}",
             method_identifier,
             api_method_identifier,
             item.changing_uid,
@@ -89,9 +93,9 @@ unsafe impl Handler for AotHandler {
         // This BPF is used for a test, but we don't have a way in the java_host_test
         // to assert this. So assert it here.
         // (the only other thing we could do is write true/false to a test statsd atom...meh)
-        #[allow(clippy::unnecessary_cast)] // needed to compile on both 32 and 64 bit targets
+        #[cfg(target_pointer_width = "32")]
         let method_identifier = method_identifier as u64;
-        assert_eq!(*api_method_identifier, method_identifier);
+        assert_eq!(api_method_identifier, method_identifier);
 
         let MessageField(Some(ref statsd_logging_config)) = task.task.statsd_logging_config else {
             return Ok(());
@@ -102,12 +106,18 @@ unsafe impl Handler for AotHandler {
             .atom_id
             .ok_or(anyhow!("atom_id required if statsd_logging_config provided"))?;
 
-        let mut event = AStatsEvent::new(atom_id.try_into()?);
-        event.write_int64(item.adding.into());
-        event.write_int64(item.reason_code.into());
         let reason = bytes_as_str(&item.reason)?;
-        event.write_int64(string_to_i64_hash(reason));
-        event.write();
+
+        let atom = UnstructuredAtom {
+            atom_id: atom_id.try_into()?,
+            fields: vec![
+                Field::new(Value::Int64(item.adding.into())),
+                Field::new(Value::Int64(item.reason_code.into())),
+                Field::new(Value::Int64(string_to_i64_hash(reason))),
+            ],
+        };
+        self.writer.write(atom)?;
+
         debug!("successfully wrote atom id: {atom_id}");
         Ok(())
     }

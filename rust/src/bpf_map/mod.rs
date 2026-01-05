@@ -1,4 +1,6 @@
 //! Deals with fetching data BPF ring buffers ("maps").
+#[cfg(feature = "bridge-service")]
+use crate::bpf_map::accessibility::AccessibilityHandler;
 use crate::bpf_map::binder_transaction::BinderTransactionHandler;
 use crate::bpf_map::bitmap_allocation::{BitmapAllocationHandlerV0, BitmapAllocationHandlerV1};
 #[cfg(feature = "bridge-service")]
@@ -7,24 +9,26 @@ use crate::bpf_map::generic_instrumentation::{CallResultHandler, CallTimestampHa
 use crate::bpf_map::process_management::{
     SetUidTempAllowlistStateRecordHandler, UpdateDeviceIdleTempAllowlistRecordHandler,
 };
-use crate::config_resolver::ResolvedTask;
-use crate::Timer;
 use anyhow::{bail, Result};
-use log::debug;
-use std::{
-    collections::HashMap, ffi::CStr, fmt::Debug, marker::PhantomData, sync::LazyLock,
-    time::Duration,
-};
+use log::{debug, trace};
+#[cfg(feature = "art-test")]
+use statssocket::AStatsEventWriter;
+use std::{collections::HashMap, fmt::Debug, marker::PhantomData, sync::LazyLock, time::Duration};
 use uprobestats_bpf::{
     bpf_map_close, bpf_map_delete_elem, bpf_map_get_first_key, bpf_map_lookup_elem,
     bpf_map_open_exclusive_rw, bpf_map_update_elem, poll_ring_buf, UpdateMapElemFlags,
 };
 use uprobestats_bpf_bindgen::BpfMapHandle;
-use zerocopy::{Immutable, IntoBytes};
-
-/// A module only for testing JIT integration.
 #[cfg(feature = "art-test")]
-pub mod art_test;
+use uprobestats_core::bpf_handler::art_test::{AotHandler, JitHandler};
+use uprobestats_core::{
+    bpf_handler::{Handler, HandlerRegistry},
+    config_resolver::ResolvedTask,
+    timer::Timer,
+};
+
+#[cfg(feature = "bridge-service")]
+mod accessibility;
 /// Contains handlers and map writers for Binder transaction-related BPF maps.
 pub mod binder_transaction;
 mod bitmap_allocation;
@@ -61,28 +65,13 @@ fn poll_loop_generic<H: Handler + Default>(
         // ring buffer's path.
         let result: Result<Vec<H::T>> = unsafe { poll_ring_buf(map_path, remaining_millis) };
         let result = result?;
-        debug!("Done polling {}, event count: {}", map_path, result.len());
+        trace!("Done polling {}, event count: {}", map_path, result.len());
         for i in &result {
             handler.on_item(task, i)?;
         }
     }
     handler.on_finished()?;
     Ok(())
-}
-
-type HandlerRegistry = HashMap<&'static str, fn(&str, &ResolvedTask, Duration) -> Result<()>>;
-
-/// Interface for reading items out of a BPF ring buffer.
-/// # Safety
-/// There *must* exist a BPF ring buffer at the path represented by `MAP_PATH`
-/// which holds items of type `Handler::T`.
-unsafe trait Handler {
-    const MAP_PATH: &'static str;
-    type T: Debug + Copy;
-    fn on_item(&mut self, task: &ResolvedTask, data: &Self::T) -> Result<()>;
-    fn on_finished(&mut self) -> Result<()> {
-        Ok(())
-    }
 }
 
 /// Defines the static properties of a BPF map.
@@ -202,6 +191,9 @@ static HANDLER_REGISTRY: LazyLock<HandlerRegistry> = LazyLock::new(|| {
     register_handler::<UpdateDeviceIdleTempAllowlistRecordHandler>(&mut map);
     #[cfg(feature = "bridge-service")]
     {
+        if uprobestats_flags_rust::a11y_runtime_permission() {
+            register_handler::<AccessibilityHandler>(&mut map);
+        }
         if uprobestats_mainline_flags_rust::uprobestats_monitor_disruptive_app_activities() {
             register_handler::<BindServiceLockedHandler>(&mut map);
             register_handler::<ComponentEnabledSettingHandler>(&mut map);
@@ -209,16 +201,11 @@ static HANDLER_REGISTRY: LazyLock<HandlerRegistry> = LazyLock::new(|| {
     }
     #[cfg(feature = "art-test")]
     {
-        register_handler::<art_test::JitHandler>(&mut map);
-        register_handler::<art_test::AotHandler>(&mut map);
+        register_handler::<JitHandler<AStatsEventWriter>>(&mut map);
+        register_handler::<AotHandler<AStatsEventWriter>>(&mut map);
     }
     map
 });
-
-pub(crate) fn bytes_as_str(bytes: &(impl IntoBytes + Immutable)) -> Result<&str> {
-    let string = CStr::from_bytes_until_nul(bytes.as_bytes())?;
-    Ok(string.to_str()?)
-}
 
 #[cfg(test)]
 mod test {

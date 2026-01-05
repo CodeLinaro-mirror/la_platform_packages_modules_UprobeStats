@@ -1,9 +1,8 @@
 //! UprobeStatsService is a binder service that receives task configurations from the statsd
 //! process and starts tasks according to the configuration.
 use crate::{task, task::GlobalState};
-use anyhow::Context;
 use binder::{Interface, IntoBinderResult, Status};
-use log::debug;
+use log::{error, trace};
 use std::{
     sync::{Arc, Mutex},
     thread,
@@ -32,20 +31,20 @@ impl Interface for UprobeStatsService {}
 
 impl IUprobeStatsService for UprobeStatsService {
     fn startTasks(&self, config: &[u8]) -> Result<(), Status> {
-        debug!("received startTasks call");
+        trace!("received startTasks call");
 
-        let (task, probes) = task::resolve_config(config)
-            .context("failed to prepare task")
+        let task = task::resolve_config(config)
+            .inspect_err(|e| error!("{e}"))
             .or_service_specific_exception(FAILURE_CONFIG_RESOLUTION)?;
 
         let mut state = self.state.lock().unwrap();
         task::update_polled_bpf_maps(&mut state, &task)
-            .context("conflict found")
+            .inspect_err(|e| error!("{e}"))
             .or_service_specific_exception(FAILURE_CONFLICT)?;
 
         let state = self.state.clone();
         thread::spawn(move || {
-            task::execute(&task, &probes);
+            task::execute(&task);
             let mut state = state.lock().unwrap();
             task::cleanup_polled_bpf_maps(&mut state, &task);
         });

@@ -1,8 +1,7 @@
 // use super::test::print_xxd_like;
-use super::{bytes_as_str, BpfMap, BpfMapAccessor, Handler};
-use crate::config_resolver::ResolvedTask;
+use super::{BpfMap, BpfMapAccessor};
 use anyhow::{bail, Result};
-use log::debug;
+use log::{debug, trace};
 use statssocket::AStatsEvent;
 use std::{
     ops::Deref,
@@ -11,6 +10,7 @@ use std::{
 use uprobestats_bpf_bindgen::{
     BinderCodesBpfMapValue, BinderInterfaceBpfMapKey, BinderTransaction,
 };
+use uprobestats_core::{bpf_handler::Handler, config_resolver::ResolvedTask, string::bytes_as_str};
 use zerocopy::transmute_ref;
 
 #[derive(Default)]
@@ -30,7 +30,7 @@ unsafe impl Handler for BinderTransactionHandler {
         // TODO(b/408256309) call ProtectionLogEvent client when available.
         let mut event = AStatsEvent::new(915); // test_uprobestats_atom_reported
         event.write_int32(item.calling_uid);
-        event.write();
+        event.write()?;
         debug!("successfully write test_uprobestats_atom_reported");
         Ok(())
     }
@@ -58,7 +58,7 @@ impl BinderInterfaceMapAccessor {
             if !deleted {
                 bail!("Failed to delete key {}", key);
             }
-            debug!("deleted {key} from binder interface bpf map");
+            trace!("deleted {key} from binder interface bpf map");
         }
         Ok(())
     }

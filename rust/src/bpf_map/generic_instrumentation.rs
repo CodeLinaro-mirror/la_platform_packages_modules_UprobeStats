@@ -1,10 +1,10 @@
-use super::{Handler, JAVA_ARGUMENT_REGISTER_OFFSET};
-use crate::config_resolver::ResolvedTask;
+use super::JAVA_ARGUMENT_REGISTER_OFFSET;
 use anyhow::{anyhow, Result};
-use log::debug;
+use log::{debug, trace};
 use protobuf::MessageField;
 use statssocket::AStatsEvent;
 use uprobestats_bpf_bindgen::{CallResult, CallTimestamp};
+use uprobestats_core::{bpf_handler::Handler, config_resolver::ResolvedTask};
 
 #[derive(Default)]
 pub struct CallTimestampHandler {}
@@ -22,16 +22,16 @@ unsafe impl Handler for CallTimestampHandler {
             return Ok(());
         };
 
-        debug!("has logging config");
+        trace!("has logging config");
         let atom_id = statsd_logging_config
             .atom_id
             .ok_or(anyhow!("atom_id required if statsd_logging_config provided"))?;
 
-        debug!("attempting to write atom id: {atom_id}");
+        trace!("attempting to write atom id: {atom_id}");
         let mut event = AStatsEvent::new(atom_id.try_into()?);
         event.write_int32(data.event.try_into()?);
         event.write_int64(data.timestampNs.try_into()?);
-        event.write();
+        event.write()?;
         debug!("successfully wrote atom id: {atom_id}");
         Ok(())
     }
@@ -56,12 +56,12 @@ unsafe impl Handler for CallResultHandler {
             return Ok(());
         };
 
-        debug!("has logging config");
+        trace!("has logging config");
         let atom_id = statsd_logging_config
             .atom_id
             .ok_or(anyhow!("atom_id required if statsd_logging_config provided"))?;
 
-        debug!("attempting to write atom id: {atom_id}");
+        trace!("attempting to write atom id: {atom_id}");
         let mut event = AStatsEvent::new(atom_id.try_into()?);
 
         for primitive_argument_position in &statsd_logging_config.primitive_argument_positions {
@@ -74,7 +74,7 @@ unsafe impl Handler for CallResultHandler {
             event.write_int32(primitive_argument);
         }
 
-        event.write();
+        event.write()?;
         debug!("successfully wrote atom id: {atom_id}");
 
         Ok(())
