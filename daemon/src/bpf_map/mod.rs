@@ -1,15 +1,12 @@
 //! Deals with fetching data BPF ring buffers ("maps").
-#[cfg(feature = "bridge-service")]
 use crate::atom::CodegenAtomWriter;
 use crate::bpf_map::binder_transaction::BinderTransactionHandler;
-use crate::bpf_map::bitmap_allocation::{BitmapAllocationHandlerV0, BitmapAllocationHandlerV1};
 #[cfg(feature = "bridge-service")]
 use crate::bridge_service::DefaultUprobeStatsBridgeService;
 #[cfg(feature = "bridge-service")]
 use crate::device_properties::DefaultDeviceProperties;
 use anyhow::{bail, Result};
-use log::{debug, trace};
-#[cfg(any(feature = "art-test", feature = "bridge-service"))]
+use log::{debug, error, trace};
 use statssocket::AStatsEventWriter;
 use std::{collections::HashMap, fmt::Debug, marker::PhantomData, sync::LazyLock, time::Duration};
 use uprobestats_bpf::{
@@ -19,6 +16,9 @@ use uprobestats_bpf::{
 use uprobestats_bpf_bindgen::BpfMapHandle;
 #[cfg(feature = "art-test")]
 use uprobestats_core::bpf_handler::art_test::{AotHandler, JitHandler};
+use uprobestats_core::bpf_handler::bitmap_allocation::{
+    BitmapAllocationHandlerV0, BitmapAllocationHandlerV1,
+};
 use uprobestats_core::bpf_handler::generic_instrumentation::{
     CallResultHandler, CallTimestampHandler,
 };
@@ -38,7 +38,6 @@ use uprobestats_core::{
 
 /// Contains handlers and map writers for Binder transaction-related BPF maps.
 pub mod binder_transaction;
-mod bitmap_allocation;
 
 /// Polls the given map_path based on the existing registry of handlers.
 pub fn poll_registry(map_path: &str, task: &ResolvedTask, duration: Duration) -> Result<()> {
@@ -58,6 +57,7 @@ fn poll_loop_generic<H: Handler + Default>(
     }
     let mut handler = H::default();
     let timer = Timer::new(duration);
+    let mut total_events: i64 = 0;
     while let Some(remaining_millis) = timer.remaining_millis() {
         let remaining_millis: i32 = remaining_millis.try_into()?;
         debug!("polling {} for {} seconds", map_path, remaining_millis / 1000);
@@ -67,12 +67,57 @@ fn poll_loop_generic<H: Handler + Default>(
         let result: Result<Vec<H::T>> = unsafe { poll_ring_buf(map_path, remaining_millis) };
         let result = result?;
         trace!("Done polling {}, event count: {}", map_path, result.len());
+        total_events += result.len() as i64;
         for i in &result {
             handler.on_item(task, i)?;
         }
     }
     handler.on_finished()?;
+
+    let path_enum = get_map_path_enum(map_path);
+    if let Err(e) = statslog_uprobestats::uprobe_stats_bpf_map_polled::stats_write(
+        path_enum,
+        duration.as_millis().try_into()?,
+        total_events,
+        task.task.task_id.unwrap_or(0),
+    ) {
+        error!("Failed to write uprobe_stats_bpf_map_polled atom: {:?}", e);
+    };
     Ok(())
+}
+
+fn get_map_path_enum(map_path: &str) -> statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath {
+    let Some(filename) = map_path.rsplit('/').next() else {
+        error!("Failed to extract filename from map_path: {}", map_path);
+        return statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathUnspecified;
+    };
+    match filename {
+        "map_Accessibility_output_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathAccessibilityOutputBuf
+        }
+        "map_Binder_output_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathBinderOutputBuf
+        }
+        "map_BitmapAllocation_output" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathBitmapAllocationOutput
+        }
+        "map_DisruptiveApp_BindServiceLocked_output_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathDisruptiveAppBindServiceLockedOutputBuf
+        }
+        "map_DisruptiveApp_ComponentEnabledSetting_output_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathDisruptiveAppComponentEnabledSettingOutputBuf
+        }
+        "map_GenericInstrumentation_call_detail_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathGenericInstrumentationCallDetailBuf
+        }
+        "map_GenericInstrumentation_call_timestamp_buf" => {
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathGenericInstrumentationCallTimestampBuf
+        }
+        _ => {
+            error!("Unspecified map_path filename: {}", filename);
+            statslog_uprobestats::uprobe_stats_bpf_map_polled::MapPath::BpfMapPathUnspecified
+        }
+    }
 }
 
 /// Defines the static properties of a BPF map.
@@ -193,9 +238,9 @@ type ComponentEnabledSettingHandlerImpl = ComponentEnabledSettingHandler<
 static HANDLER_REGISTRY: LazyLock<HandlerRegistry> = LazyLock::new(|| {
     let mut map = HashMap::new();
     if uprobestats_mainline_flags_rust::enable_bitmap_snapshot() {
-        register_handler::<BitmapAllocationHandlerV1>(&mut map);
+        register_handler::<BitmapAllocationHandlerV1<CodegenAtomWriter>>(&mut map);
     } else {
-        register_handler::<BitmapAllocationHandlerV0>(&mut map);
+        register_handler::<BitmapAllocationHandlerV0<CodegenAtomWriter>>(&mut map);
     }
     if uprobestats_mainline_flags_rust::enable_binder_transaction() {
         register_handler::<BinderTransactionHandler>(&mut map);

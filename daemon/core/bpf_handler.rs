@@ -9,6 +9,8 @@ pub mod accessibility;
 /// A module only for testing JIT integration.
 #[cfg(feature = "art-test")]
 pub mod art_test;
+/// Bitmap allocation handlers
+pub mod bitmap_allocation;
 #[cfg(feature = "bridge-service")]
 /// Disruptive app handlers
 pub mod disruptive_app;
@@ -38,3 +40,21 @@ pub unsafe trait Handler {
 ///
 /// The key into the registry is expecte to be a valid BPF map on the filesystem.
 pub type HandlerRegistry = HashMap<&'static str, fn(&str, &ResolvedTask, Duration) -> Result<()>>;
+
+#[cfg(feature = "bridge-service")]
+enum DynamicInstrumentationPayloadIds {
+    // BinderTransaction = 1,
+    DisabledLauncherActivity = 2,
+    BindAllowBackgroundActivityStarts = 3,
+}
+
+#[cfg(feature = "bridge-service")]
+fn get_current_timestamp_millis() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("Time went backwards") // Handle the potential error
+        .as_millis()
+        .try_into()
+        .expect("Overflow in timestamp")
+}
