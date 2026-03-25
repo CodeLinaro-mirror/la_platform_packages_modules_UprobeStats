@@ -13,7 +13,7 @@
 // limitations under the License.
 
 android_test_helper_app {
-    name: "UprobeStatsTestApk",
+    name: "ResolveTestApk",
 
     srcs: ["**/*.java"],
 
