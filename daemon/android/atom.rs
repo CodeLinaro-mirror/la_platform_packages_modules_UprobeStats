@@ -1,11 +1,214 @@
-use anyhow::{anyhow, Result};
+//! StatsD atom helpers.
+use anyhow::{anyhow, bail, Result};
+use log::error;
 use statslog_uprobestats::{
     android_graphics_bitmap_allocated, android_graphics_bitmap_allocation_snapshot,
     android_graphics_bitmap_scaled, bind_service_locked_with_bal_flags_reported,
     bind_service_locked_with_bal_flags_uids_reported, disabled_launcher_activity_uids_reported,
-    set_component_enabled_setting_reported,
+    set_component_enabled_setting_reported, suspicious_wakelock_behavior_reported,
+    uprobe_stats_bpf_attached, uprobe_stats_bpf_map_polled, uprobe_stats_internal_error,
 };
 use uprobestats_core::atom::{AtomWriter, CodegenAtom};
+
+/// We don't want to log strings to statsd, so we convert the path to an enum.
+pub fn bpf_program_path_to_enum(path: &str) -> Result<uprobe_stats_bpf_attached::BpfProgram> {
+    use uprobe_stats_bpf_attached::BpfProgram::*;
+    let Some(filename) = path.rsplit('/').next() else {
+        bail!("Failed to extract filename from path: {path}")
+    };
+    Ok(match filename {
+        "prog_Accessibility_uprobe_accessibility_service_connection" => {
+            ProgAccessibilityUprobeAccessibilityServiceConnection
+        }
+        "prog_Accessibility_uprobe_grant_runtime_permission" => {
+            ProgAccessibilityUprobeGrantRuntimePermission
+        }
+        "prog_Binder_uprobe_exec_transact_internal" => ProgBinderUprobeExecTransactInternal,
+        "prog_BitmapAllocation_uprobe_activity_perform_start" => {
+            ProgBitmapAllocationUprobeActivityPerformStart
+        }
+        "prog_BitmapAllocation_uprobe_apply_free_function" => {
+            ProgBitmapAllocationUprobeApplyFreeFunction
+        }
+        "prog_BitmapAllocation_uprobe_bitmap_creation_for_snapshot" => {
+            ProgBitmapAllocationUprobeBitmapCreationForSnapshot
+        }
+        "prog_BitmapAllocation_uprobe_create_scaled_bitmap" => {
+            ProgBitmapAllocationUprobeCreateScaledBitmap
+        }
+        "prog_DisruptiveApp_uprobe_bind_service_locked" => ProgDisruptiveAppUprobeBindServiceLocked,
+        "prog_DisruptiveApp_uprobe_set_component_enabled_setting" => {
+            ProgDisruptiveAppUprobeSetComponentEnabledSetting
+        }
+        "prog_GenericInstrumentation_uprobe_call_detail" => {
+            ProgGenericInstrumentationUprobeCallDetail
+        }
+        "prog_GenericInstrumentation_uprobe_call_timestamp" => {
+            ProgGenericInstrumentationUprobeCallTimestamp
+        }
+        "prog_KeepAlive_uprobe_acquire_wake_lock_internal" => {
+            ProgKeepaliveUprobeAcquireWakeLockInternal
+        }
+        "prog_KeepAlive_uprobe_release_wake_lock_internal" => {
+            ProgKeepaliveUprobeReleaseWakeLockInternal
+        }
+        _ => {
+            error!("Unspecified program_path filename: {}", filename);
+            UprobeStatsBpfProgramUnspecified
+        }
+    })
+}
+
+/// We don't want to log strings to statsd, so we convert the path to an enum.
+pub fn bpf_map_path_to_enum(map_path: &str) -> Result<uprobe_stats_bpf_map_polled::MapPath> {
+    use uprobe_stats_bpf_map_polled::MapPath::*;
+    let Some(filename) = map_path.rsplit('/').next() else {
+        bail!("Failed to extract filename from map_path: {map_path}")
+    };
+    Ok(match filename {
+        "map_Accessibility_output_buf" => BpfMapPathAccessibilityOutputBuf,
+        "map_Binder_output_buf" => BpfMapPathBinderOutputBuf,
+        "map_BitmapAllocation_output" => BpfMapPathBitmapAllocationOutput,
+        "map_DisruptiveApp_BindServiceLocked_output_buf" => {
+            BpfMapPathDisruptiveAppBindServiceLockedOutputBuf
+        }
+        "map_DisruptiveApp_ComponentEnabledSetting_output_buf" => {
+            BpfMapPathDisruptiveAppComponentEnabledSettingOutputBuf
+        }
+        "map_GenericInstrumentation_call_detail_buf" => {
+            BpfMapPathGenericInstrumentationCallDetailBuf
+        }
+        "map_GenericInstrumentation_call_timestamp_buf" => {
+            BpfMapPathGenericInstrumentationCallTimestampBuf
+        }
+        "map_KeepAlive_output_buf" => BpfMapPathKeepaliveOutputBuf,
+        _ => {
+            error!("Unspecified map_path filename: {}", filename);
+            UprobeStatsBpfMapPathUnspecified
+        }
+    })
+}
+
+/// Unfortunate that this needs to exist.
+/// stats-log-api-gen duplicates the enum definition
+/// into every module that uses it, making them distinct types in Rust even though they
+/// originate from the same proto enum.
+pub fn to_internal_error_bpf_attached_program(
+    p: uprobe_stats_bpf_attached::BpfProgram,
+) -> uprobe_stats_internal_error::BpfProgram {
+    use uprobe_stats_bpf_attached::BpfProgram as Attached;
+    use uprobe_stats_internal_error::BpfProgram as InternalError;
+    match p {
+        Attached::UprobeStatsBpfProgramUnspecified => {
+            InternalError::UprobeStatsBpfProgramUnspecified
+        }
+        Attached::ProgAccessibilityUprobeAccessibilityServiceConnection => {
+            InternalError::ProgAccessibilityUprobeAccessibilityServiceConnection
+        }
+        Attached::ProgAccessibilityUprobeGrantRuntimePermission => {
+            InternalError::ProgAccessibilityUprobeGrantRuntimePermission
+        }
+        Attached::ProgBinderUprobeExecTransactInternal => {
+            InternalError::ProgBinderUprobeExecTransactInternal
+        }
+        Attached::ProgBitmapAllocationOutput => InternalError::ProgBitmapAllocationOutput,
+        Attached::ProgBitmapAllocationUprobeActivityPerformStart => {
+            InternalError::ProgBitmapAllocationUprobeActivityPerformStart
+        }
+        Attached::ProgBitmapAllocationUprobeApplyFreeFunction => {
+            InternalError::ProgBitmapAllocationUprobeApplyFreeFunction
+        }
+        Attached::ProgBitmapAllocationUprobeBitmapCreationForSnapshot => {
+            InternalError::ProgBitmapAllocationUprobeBitmapCreationForSnapshot
+        }
+        Attached::ProgBitmapAllocationUprobeCreateScaledBitmap => {
+            InternalError::ProgBitmapAllocationUprobeCreateScaledBitmap
+        }
+        Attached::ProgDisruptiveAppUprobeBindServiceLocked => {
+            InternalError::ProgDisruptiveAppUprobeBindServiceLocked
+        }
+        Attached::ProgDisruptiveAppUprobeSetComponentEnabledSetting => {
+            InternalError::ProgDisruptiveAppUprobeSetComponentEnabledSetting
+        }
+        Attached::ProgGenericInstrumentationUprobeCallDetail => {
+            InternalError::ProgGenericInstrumentationUprobeCallDetail
+        }
+        Attached::ProgGenericInstrumentationUprobeCallTimestamp => {
+            InternalError::ProgGenericInstrumentationUprobeCallTimestamp
+        }
+        Attached::ProgKeepaliveUprobeAcquireWakeLockInternal => {
+            InternalError::ProgKeepaliveUprobeAcquireWakeLockInternal
+        }
+        Attached::ProgKeepaliveUprobeReleaseWakeLockInternal => {
+            InternalError::ProgKeepaliveUprobeReleaseWakeLockInternal
+        }
+    }
+}
+
+/// Unfortunate that this needs to exist.
+/// stats-log-api-gen duplicates the enum definition
+/// into every module that uses it, making them distinct types in Rust even though they
+/// originate from the same proto enum.
+pub fn to_internal_error_bpf_map_polled_path(
+    p: uprobe_stats_bpf_map_polled::MapPath,
+) -> uprobe_stats_internal_error::MapPath {
+    use uprobe_stats_bpf_map_polled::MapPath as Polled;
+    use uprobe_stats_internal_error::MapPath as InternalError;
+    match p {
+        Polled::UprobeStatsBpfMapPathUnspecified => InternalError::UprobeStatsBpfMapPathUnspecified,
+        Polled::BpfMapPathAccessibilityOutputBuf => InternalError::BpfMapPathAccessibilityOutputBuf,
+        Polled::BpfMapPathBinderOutputBuf => InternalError::BpfMapPathBinderOutputBuf,
+        Polled::BpfMapPathBitmapAllocationOutput => InternalError::BpfMapPathBitmapAllocationOutput,
+        Polled::BpfMapPathDisruptiveAppBindServiceLockedOutputBuf => {
+            InternalError::BpfMapPathDisruptiveAppBindServiceLockedOutputBuf
+        }
+        Polled::BpfMapPathDisruptiveAppComponentEnabledSettingOutputBuf => {
+            InternalError::BpfMapPathDisruptiveAppComponentEnabledSettingOutputBuf
+        }
+        Polled::BpfMapPathGenericInstrumentationCallDetailBuf => {
+            InternalError::BpfMapPathGenericInstrumentationCallDetailBuf
+        }
+        Polled::BpfMapPathGenericInstrumentationCallTimestampBuf => {
+            InternalError::BpfMapPathGenericInstrumentationCallTimestampBuf
+        }
+        Polled::BpfMapPathKeepaliveOutputBuf => InternalError::BpfMapPathKeepaliveOutputBuf,
+    }
+}
+
+/// Write an internal error atom to statsd.
+pub fn write_internal_error(
+    error_type: uprobe_stats_internal_error::ErrorType,
+    task_id: i64,
+    bpf_program_path: Option<&str>,
+    bpf_map_path: Option<&str>,
+    failure_point: i64,
+) {
+    use uprobe_stats_internal_error::{BpfProgram, MapPath};
+    let bpf_program_enum = match bpf_program_path {
+        Some(path) => {
+            // unwrap because if the path is /not/a/valid/path/at/all, that is totally unexpected and should panic.
+            to_internal_error_bpf_attached_program(bpf_program_path_to_enum(path).unwrap())
+        }
+        None => BpfProgram::UprobeStatsBpfProgramUnspecified,
+    };
+    let map_path_enum = match bpf_map_path {
+        Some(path) => {
+            // unwrap because if the path is /not/a/valid/path/at/all, that is totally unexpected and should panic.
+            to_internal_error_bpf_map_polled_path(bpf_map_path_to_enum(path).unwrap())
+        }
+        None => MapPath::UprobeStatsBpfMapPathUnspecified,
+    };
+
+    if let Err(e) = uprobe_stats_internal_error::stats_write(
+        error_type,
+        task_id,
+        bpf_program_enum,
+        map_path_enum,
+        failure_point,
+    ) {
+        error!("Failed to write uprobe_stats_internal_error atom: {:?}", e);
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct CodegenAtomWriter {}
@@ -89,8 +292,44 @@ impl AtomWriter<CodegenAtom> for CodegenAtomWriter {
                 convert_to_snapshot_type_enum(snapshot_type),
                 &activity_name,
             ),
+            CodegenAtom::SuspiciousWakelockBehaviorReported { behavior_type, uid, flags, tag } => {
+                suspicious_wakelock_behavior_reported::stats_write(
+                    convert_to_behavior_type_enum(behavior_type),
+                    uid,
+                    convert_to_wake_lock_level_enum(flags),
+                    &tag,
+                )
+            }
         }
         .map_err(|e| anyhow!(e))
+    }
+}
+
+fn convert_to_wake_lock_level_enum(flags: i32) -> suspicious_wakelock_behavior_reported::Flags {
+    // We only preserve the lowest 16 bits for the level since the upper 16 bits are flags.
+    match flags & 0xFFFF {
+        1 => suspicious_wakelock_behavior_reported::Flags::PartialWakeLock,
+        6 => suspicious_wakelock_behavior_reported::Flags::ScreenDimWakeLock,
+        10 => suspicious_wakelock_behavior_reported::Flags::ScreenBrightWakeLock,
+        26 => suspicious_wakelock_behavior_reported::Flags::FullWakeLock,
+        32 => suspicious_wakelock_behavior_reported::Flags::ProximityScreenOffWakeLock,
+        64 => suspicious_wakelock_behavior_reported::Flags::DozeWakeLock,
+        128 => suspicious_wakelock_behavior_reported::Flags::DrawWakeLock,
+        256 => suspicious_wakelock_behavior_reported::Flags::ScreenTimeoutOverrideWakeLock,
+        512 => suspicious_wakelock_behavior_reported::Flags::PartialSleepWakeLock,
+        _ => suspicious_wakelock_behavior_reported::Flags::PartialWakeLock, // Default fallback
+    }
+}
+
+fn convert_to_behavior_type_enum(
+    behavior_type: i32,
+) -> suspicious_wakelock_behavior_reported::BehaviorType {
+    match behavior_type {
+        1 => suspicious_wakelock_behavior_reported::BehaviorType::BehaviorTypeHighFrequencyAcquisition,
+        2 => suspicious_wakelock_behavior_reported::BehaviorType::BehaviorTypeMultipleSimultaneousLocks,
+        3 => suspicious_wakelock_behavior_reported::BehaviorType::BehaviorTypeLongHeldLock,
+        4 => suspicious_wakelock_behavior_reported::BehaviorType::BehaviorTypeCyclingWakelocks,
+        _ => suspicious_wakelock_behavior_reported::BehaviorType::BehaviorTypeUnspecified,
     }
 }
 
