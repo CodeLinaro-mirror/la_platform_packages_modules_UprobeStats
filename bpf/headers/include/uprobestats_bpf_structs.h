@@ -82,6 +82,7 @@ struct UpdateDeviceIdleTempAllowlistRecord {
 };
 
 struct BindServiceLocked {
+  int64_t error_code;
   char intent_action[MAX_STRING_LENGTH];
   char intent_package[MAX_STRING_LENGTH];
   char intent_component_name_package[MAX_STRING_LENGTH];
@@ -91,6 +92,7 @@ struct BindServiceLocked {
 };
 
 struct ComponentEnabledSetting {
+  int64_t error_code;
   char package_name[MAX_STRING_LENGTH];
   char class_name[MAX_STRING_LENGTH];
   int new_state;
@@ -146,6 +148,7 @@ struct StartActivityAsUser {
 };
 
 struct AccessibilityEvent {
+  int error_code;
   unsigned long timestamp_ns;
   int variant; // 1 == runtime permission grant, 2 == a11y service connection
   char package_name[MAX_STRING_LENGTH]; // runtime permission grant
