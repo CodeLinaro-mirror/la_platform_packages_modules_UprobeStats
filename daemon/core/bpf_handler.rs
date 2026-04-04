@@ -15,8 +15,6 @@ pub mod bitmap_allocation;
 pub mod disruptive_app;
 /// Generic instrumentation handlers
 pub mod generic_instrumentation;
-/// KeepAlive handlers
-pub mod keepalive;
 /// Process management handlers
 pub mod process_management;
 

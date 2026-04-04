@@ -25,7 +25,6 @@ use uprobestats_core::{
         accessibility::AccessibilityHandler,
         binder_transaction::BinderTransactionHandler,
         disruptive_app::{BindServiceLockedHandler, ComponentEnabledSettingHandler},
-        keepalive::KeepAliveHandler,
         Handler, HandlerRegistry,
     },
     config_resolver::ResolvedTask,
@@ -147,9 +146,6 @@ static HANDLER_REGISTRY: LazyLock<HandlerRegistry> = LazyLock::new(|| {
     register_handler::<SetUidTempAllowlistStateRecordHandler<AStatsEventWriter>>(&mut map);
     register_handler::<UpdateDeviceIdleTempAllowlistRecordHandler<AStatsEventWriter>>(&mut map);
     if is_at_least_cinnamon_bun() {
-        if uprobestats_flags_rust::keepalive_wakelock_abuse() {
-            register_handler::<KeepAliveHandler<CodegenAtomWriter>>(&mut map);
-        }
         if uprobestats_mainline_flags_rust::enable_binder_transaction() {
             register_handler::<
                 BinderTransactionHandler<AStatsEventWriter, DefaultUprobeStatsBridgeService>,
