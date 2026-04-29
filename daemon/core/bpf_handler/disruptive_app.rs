@@ -4,7 +4,8 @@ use crate::{
     bridge_service::UprobeStatsBridgeService,
     config_resolver::ResolvedTask,
     device_properties::DeviceProperties,
-    string::bytes_as_str,
+    error::UprobeStatsError,
+    string::{bytes_as_nonempty_str, bytes_as_str},
 };
 use anyhow::Result;
 use log::{debug, trace};
@@ -34,10 +35,17 @@ where
 {
     const MAP_PATH: &'static str =
         "/sys/fs/bpf/uprobestats/map_DisruptiveApp_ComponentEnabledSetting_output_buf";
+    const PROG_PATH: Option<&'static str> =
+        Some("/sys/fs/bpf/uprobestats/prog_DisruptiveApp_uprobe_set_component_enabled_setting");
     type T = ComponentEnabledSetting;
     fn on_item(&mut self, _task: &ResolvedTask, data: &ComponentEnabledSetting) -> Result<()> {
-        let package_name = bytes_as_str(&data.package_name)?;
-        let class_name = bytes_as_str(&data.class_name)?;
+        if data.error_code < 0 {
+            return Err(UprobeStatsError::BpfProgramError(data.error_code).into());
+        }
+        let package_name = bytes_as_nonempty_str(&data.package_name)
+            .map_err(|_| UprobeStatsError::BpfDataInvalid(1))?;
+        let class_name = bytes_as_nonempty_str(&data.class_name)
+            .map_err(|_| UprobeStatsError::BpfDataInvalid(2))?;
         let new_state = data.new_state;
         let calling_package_name = bytes_as_str(&data.calling_package_name)?;
 
@@ -91,7 +99,7 @@ where
                 is_launcher_activity,
             })?;
         }
-        if is_launcher_activity {
+        if is_launcher_activity && !calling_package_name.is_empty() {
             let calling_uid = if calling_package_name == "shell" {
                 // special case for shell, needs com.android prepended
                 service.getUidForPackage("com.android.shell")?
@@ -165,18 +173,33 @@ where
 {
     const MAP_PATH: &'static str =
         "/sys/fs/bpf/uprobestats/map_DisruptiveApp_BindServiceLocked_output_buf";
+    const PROG_PATH: Option<&'static str> =
+        Some("/sys/fs/bpf/uprobestats/prog_DisruptiveApp_uprobe_bind_service_locked");
     type T = BindServiceLocked;
     fn on_item(&mut self, _task: &ResolvedTask, data: &BindServiceLocked) -> Result<()> {
+        if data.error_code < 0 {
+            return Err(UprobeStatsError::BpfProgramError(data.error_code).into());
+        }
+        let calling_package = bytes_as_str(&data.calling_package)?;
         let intent_package = bytes_as_str(&data.intent_package)?;
         let intent_action = bytes_as_str(&data.intent_action)?;
         let intent_component_name_package = bytes_as_str(&data.intent_component_name_package)?;
         let intent_component_name_class = bytes_as_str(&data.intent_component_name_class)?;
         let flags = data.bind_flags;
-        let calling_package = bytes_as_str(&data.calling_package)?;
         let has_bal_flag = (data.bind_flags & BIND_ALLOW_BACKGROUND_ACTIVITY_STARTS) != 0;
         debug!(
             "BindServiceLocked: intent_package={intent_package:?}, intent_action={intent_action:?}, intent_component_name_package={intent_component_name_package:?}, intent_component_name_class={intent_component_name_class:?} flags={flags:?}, calling_package={calling_package:?}, has_bal_flag={has_bal_flag}"
         );
+
+        if calling_package.is_empty()
+            && intent_package.is_empty()
+            && intent_action.is_empty()
+            && intent_component_name_package.is_empty()
+            && intent_component_name_class.is_empty()
+        {
+            return Err(UprobeStatsError::BpfDataInvalid(1).into());
+        }
+
         if !has_bal_flag {
             return Ok(());
         }
@@ -228,18 +251,20 @@ where
             })?;
         }
 
-        let service = self.bridge_service.get()?;
-        let binder_uid = service.getUidForPackage(calling_package)?;
-        let bindee_uid = if intent_package.is_empty() {
-            service.getUidForPackage(intent_component_name_package)?
-        } else {
-            service.getUidForPackage(intent_package)?
-        };
+        let binder_package = calling_package;
+        let bindee_package =
+            if !intent_package.is_empty() { intent_package } else { intent_component_name_package };
 
-        self.writer.write(CodegenAtom::BindServiceLockedWithBalFlagsUidsReported {
-            binder_uid,
-            bindee_uid,
-        })?;
+        if !binder_package.is_empty() && !bindee_package.is_empty() {
+            let service = self.bridge_service.get()?;
+            let binder_uid = service.getUidForPackage(binder_package)?;
+            let bindee_uid = service.getUidForPackage(bindee_package)?;
+
+            self.writer.write(CodegenAtom::BindServiceLockedWithBalFlagsUidsReported {
+                binder_uid,
+                bindee_uid,
+            })?;
+        }
 
         Ok(())
     }
@@ -381,6 +406,7 @@ mod test {
         calling_package_name: &str,
     ) -> ComponentEnabledSetting {
         ComponentEnabledSetting {
+            error_code: 0,
             package_name: c_str_arr(package_name),
             class_name: c_str_arr(class_name),
             new_state,
@@ -559,6 +585,7 @@ mod test {
         intent_component_name_class: Option<&str>,
     ) -> BindServiceLocked {
         BindServiceLocked {
+            error_code: 0,
             intent_package: c_str_arr(intent_package),
             intent_component_name_package: c_str_arr(intent_component_name_package),
             calling_package: c_str_arr(calling_package),
@@ -771,6 +798,149 @@ mod test {
         } else {
             panic!("Wrong atom written: {:?}", atom);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn component_enabled_setting_empty_fields_fail() -> Result<()> {
+        let mut mock_bridge = MockIUprobeStatsBridgeService::new();
+        mock_bridge.expect_isLauncherActivity().returning(|_, _, _| Ok(false));
+
+        let (mut handler, task) = setup_component_handler(mock_bridge, false);
+
+        // empty package_name
+        let data =
+            create_component_enabled_setting("", "cls", COMPONENT_ENABLED_STATE_DISABLED, "caller");
+        let result = handler.on_item(&task, &data);
+        assert!(matches!(
+            result.as_ref().err().and_then(|e| e.downcast_ref::<UprobeStatsError>()),
+            Some(UprobeStatsError::BpfDataInvalid(_))
+        ));
+
+        // empty class_name
+        let data =
+            create_component_enabled_setting("pkg", "", COMPONENT_ENABLED_STATE_DISABLED, "caller");
+        let result = handler.on_item(&task, &data);
+        assert!(matches!(
+            result.as_ref().err().and_then(|e| e.downcast_ref::<UprobeStatsError>()),
+            Some(UprobeStatsError::BpfDataInvalid(_))
+        ));
+
+        // empty calling_package_name is allowed
+        let data =
+            create_component_enabled_setting("pkg", "cls", COMPONENT_ENABLED_STATE_DISABLED, "");
+        assert!(handler.on_item(&task, &data).is_ok());
+
+        Ok(())
+    }
+
+    #[test]
+    fn bind_service_locked_empty_calling_package_no_uid_atom() -> Result<()> {
+        let mut mock_bridge = MockIUprobeStatsBridgeService::new();
+        // expect_getUidForPackage should NOT be called.
+        expect_enqueue_bind_service_with_bal_event(&mut mock_bridge, "", "pkg", "", "comp_pkg", "");
+
+        let (mut handler, task) =
+            setup_bind_service_handler(mock_bridge, false /* is_user_build */);
+        let data = create_bind_service_locked(
+            "pkg",
+            "comp_pkg",
+            "",
+            BIND_ALLOW_BACKGROUND_ACTIVITY_STARTS,
+            None,
+            None,
+        );
+        handler.on_item(&task, &data)?;
+
+        // Only BindServiceLockedWithBalFlagsReported should be written.
+        assert_eq!(handler.writer.written.len(), 1);
+        if let CodegenAtom::BindServiceLockedWithBalFlagsReported { .. } =
+            &handler.writer.written[0]
+        {
+            // correct type
+        } else {
+            panic!("Wrong atom written: {:?}", handler.writer.written[0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bind_service_locked_empty_intent_packages_no_uid_atom() -> Result<()> {
+        let mut mock_bridge = MockIUprobeStatsBridgeService::new();
+        // expect_getUidForPackage should NOT be called.
+        expect_enqueue_bind_service_with_bal_event(&mut mock_bridge, "caller", "", "", "", "");
+
+        let (mut handler, task) =
+            setup_bind_service_handler(mock_bridge, false /* is_user_build */);
+        let data = create_bind_service_locked(
+            "",
+            "",
+            "caller",
+            BIND_ALLOW_BACKGROUND_ACTIVITY_STARTS,
+            None,
+            None,
+        );
+        handler.on_item(&task, &data)?;
+
+        // Only BindServiceLockedWithBalFlagsReported should be written.
+        assert_eq!(handler.writer.written.len(), 1);
+        if let CodegenAtom::BindServiceLockedWithBalFlagsReported { .. } =
+            &handler.writer.written[0]
+        {
+            // correct type
+        } else {
+            panic!("Wrong atom written: {:?}", handler.writer.written[0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bind_service_locked_all_empty_fails() -> Result<()> {
+        let (mut handler, task) =
+            setup_bind_service_handler(MockIUprobeStatsBridgeService::new(), false);
+        let data = create_bind_service_locked("", "", "", 0, None, None);
+        assert!(handler.on_item(&task, &data).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn component_enabled_setting_with_error_bails() -> Result<()> {
+        let (mut handler, task) =
+            setup_component_handler(MockIUprobeStatsBridgeService::new(), false);
+        let data = ComponentEnabledSetting {
+            error_code: -1,
+            ..create_component_enabled_setting("pkg", "cls", 2, "caller")
+        };
+        let result = handler.on_item(&task, &data);
+        assert!(matches!(
+            result.as_ref().err().and_then(|e| e.downcast_ref::<UprobeStatsError>()),
+            Some(UprobeStatsError::BpfProgramError(-1))
+        ));
+        assert!(handler.writer.written.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn bind_service_locked_with_error_bails() -> Result<()> {
+        let (mut handler, task) =
+            setup_bind_service_handler(MockIUprobeStatsBridgeService::new(), false);
+        let data = BindServiceLocked {
+            error_code: -1,
+            ..create_bind_service_locked(
+                "pkg",
+                "comp_pkg",
+                "caller",
+                BIND_ALLOW_BACKGROUND_ACTIVITY_STARTS,
+                None,
+                None,
+            )
+        };
+        let result = handler.on_item(&task, &data);
+        assert!(matches!(
+            result.as_ref().err().and_then(|e| e.downcast_ref::<UprobeStatsError>()),
+            Some(UprobeStatsError::BpfProgramError(-1))
+        ));
+        assert!(handler.writer.written.is_empty());
         Ok(())
     }
 }
