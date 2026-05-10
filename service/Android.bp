@@ -35,6 +35,7 @@ java_library {
     defaults: ["standalone-system-server-module-optimize-defaults"],
     installable: true,
     libs: [
+        "androidx.annotation_annotation",
         "framework-annotations-lib",
         "framework-configinfrastructure.stubs.module_lib",
     ],

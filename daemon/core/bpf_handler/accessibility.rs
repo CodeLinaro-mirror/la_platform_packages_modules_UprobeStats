@@ -1,9 +1,9 @@
 use crate::{
     atom::{AtomWriter, Field, FieldAnnotation, UnstructuredAtom, Value},
-    bpf_handler::Handler,
+    bpf_handler::{DynamicInstrumentationPayloadIds, Handler},
     bridge_service::UprobeStatsBridgeService,
     config_resolver::ResolvedTask,
-    string::bytes_as_str,
+    string::bytes_as_nonempty_str,
 };
 use anyhow::{anyhow, bail, Result};
 use log::{debug, trace};
@@ -31,6 +31,9 @@ unsafe impl<A: AtomWriter<UnstructuredAtom>, B: UprobeStatsBridgeService> Handle
     const MAP_PATH: &'static str = "/sys/fs/bpf/uprobestats/map_Accessibility_output_buf";
     type T = AccessibilityEvent;
     fn on_item(&mut self, _task: &ResolvedTask, data: &AccessibilityEvent) -> Result<()> {
+        if data.error_code < 0 {
+            bail!("Accessibility BPF error: {}", data.error_code);
+        }
         let timestamp_ns = data.timestamp_ns;
         #[cfg(target_pointer_width = "32")]
         let timestamp_ns = timestamp_ns.into();
@@ -107,8 +110,8 @@ fn handle_permission_grant_event<B: UprobeStatsBridgeService>(
     timestamp_ns: u64,
 ) -> Result<Option<Event>> {
     // permission grant event
-    let package_name = bytes_as_str(&data.package_name)?;
-    let permission_name = bytes_as_str(&data.permission_name)?;
+    let package_name = bytes_as_nonempty_str(&data.package_name)?;
+    let permission_name = bytes_as_nonempty_str(&data.permission_name)?;
 
     trace!("package_name={package_name}, permission_name={permission_name}");
 
@@ -231,8 +234,10 @@ impl From<Event> for uprobestats::Event::Event {
             uid: event.uid,
             timestampMs: event.timestamp.as_millis().try_into().unwrap(),
             payloadId: match event.variant {
-                EventType::A11y(_) => 1,
-                EventType::RuntimePermissionGrant(_) => 2,
+                EventType::A11y(_) => DynamicInstrumentationPayloadIds::BinderTransaction as i32,
+                EventType::RuntimePermissionGrant(_) => {
+                    DynamicInstrumentationPayloadIds::RuntimePermissionGrant as i32
+                }
             },
             payload: match event.variant {
                 EventType::A11y(code) => vec![
@@ -243,7 +248,8 @@ impl From<Event> for uprobestats::Event::Event {
                     Entry {
                         key: "INTERFACE_NAME".to_string(),
                         value: uprobestats::Value::Value::StringValue(
-                            "IAccessibilityServiceConnection".to_string(),
+                            "android.accessibilityservice.IAccessibilityServiceConnection"
+                                .to_string(),
                         ),
                     },
                 ],
@@ -336,6 +342,7 @@ mod test {
         timestamp: Duration,
     ) -> AccessibilityEvent {
         let mut permission_event = AccessibilityEvent {
+            error_code: 0,
             variant: 1,
             timestamp_ns: timestamp.as_nanos().try_into().unwrap(),
             uid: 0,
@@ -357,6 +364,7 @@ mod test {
 
     fn create_a11y_event(uid: i32, code: i32, timestamp: Duration) -> AccessibilityEvent {
         AccessibilityEvent {
+            error_code: 0,
             variant: 2,
             uid,
             code,
@@ -384,7 +392,7 @@ mod test {
                 if event.timestampMs != timestamp.as_millis().try_into().unwrap() {
                     return false;
                 }
-                if event.payloadId != 1 {
+                if event.payloadId != DynamicInstrumentationPayloadIds::BinderTransaction as i32 {
                     return false;
                 }
                 let has_code = event.payload.iter().any(|e| {
@@ -393,7 +401,7 @@ mod test {
                 });
                 let has_interface = event.payload.iter().any(|e| {
                     e.key == "INTERFACE_NAME"
-                        && matches!(&e.value, uprobestats::Value::Value::StringValue(s) if s == "IAccessibilityServiceConnection")
+                        && matches!(&e.value, uprobestats::Value::Value::StringValue(s) if s == "android.accessibilityservice.IAccessibilityServiceConnection")
                 });
                 has_code && has_interface
             })
@@ -420,7 +428,7 @@ mod test {
                 if event.timestampMs != timestamp.as_millis().try_into().unwrap() {
                     return false;
                 }
-                if event.payloadId != 2 {
+                if event.payloadId != DynamicInstrumentationPayloadIds::RuntimePermissionGrant as i32 {
                     return false;
                 }
                 let has_permission = event.payload.iter().any(|e| {
@@ -882,6 +890,7 @@ mod test {
         let result = handler.on_item(
             &task,
             &AccessibilityEvent {
+                error_code: 0,
                 variant: 99,
                 uid: 0,
                 code: 0,
@@ -996,6 +1005,32 @@ mod test {
             ],
         };
         assert_eq!(atom_b, expected_b);
+
+        Ok(())
+    }
+
+    #[test]
+    fn accessibility_event_with_error_bails() -> Result<()> {
+        let (mut handler, task) = setup_handler_and_task(MockIUprobeStatsBridgeService::new());
+        let data = AccessibilityEvent {
+            error_code: -1,
+            ..create_a11y_event(TEST_UID, TEST_A11Y_CODE, Duration::from_secs(1))
+        };
+        assert!(handler.on_item(&task, &data).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn accessibility_event_empty_fields_fail() -> Result<()> {
+        let (mut handler, task) = setup_handler_and_task(MockIUprobeStatsBridgeService::new());
+
+        // empty package_name
+        let data = create_permission_event("", TEST_PERMISSION_NAME, Duration::from_secs(1));
+        assert!(handler.on_item(&task, &data).is_err());
+
+        // empty permission_name
+        let data = create_permission_event(TEST_PACKAGE_NAME, "", Duration::from_secs(1));
+        assert!(handler.on_item(&task, &data).is_err());
 
         Ok(())
     }
